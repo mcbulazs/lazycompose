@@ -41,6 +41,15 @@ is somewhere you can write). It downloads the latest release, checks it
 against `checksums.txt` and replaces the binary. lazycompose also mentions a
 new release in its header, once a day.
 
+With Homebrew, on macOS or Linux:
+
+```sh
+brew install mcbulazs/tap/lazycompose
+```
+
+Update it with `brew upgrade lazycompose`; `lazycompose -update` leaves a
+Homebrew install to Homebrew.
+
 On Windows, download `lazycompose_windows_amd64.zip` (or `arm64`) from the
 [latest release](https://github.com/mcbulazs/lazycompose/releases/latest),
 unpack it and put `lazycompose.exe` in a folder in your `PATH`.

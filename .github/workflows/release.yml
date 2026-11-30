@@ -41,3 +41,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+
+  # A job of its own, so the tap token is never around while the tests and
+  # the build run. HOMEBREW_TAP_TOKEN is a fine-grained token with contents
+  # read and write on mcbulazs/homebrew-tap only.
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: check token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, the Homebrew tap was not updated"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.skip != 'true'
+        uses: actions/checkout@v7
+      - if: steps.token.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: mcbulazs/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: update formula
+        if: steps.token.outputs.skip != 'true'
+        run: |
+          packaging/homebrew/bump.sh "$GITHUB_REF_NAME"
+          mkdir -p tap/Formula
+          cp packaging/homebrew/lazycompose.rb tap/Formula/lazycompose.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/lazycompose.rb
+          git diff --cached --quiet && exit 0
+          git commit -m "lazycompose ${GITHUB_REF_NAME#v}"
+          git push

@@ -82,7 +82,8 @@ func TestCreateEnv(t *testing.T) {
 	// a path too long for the box wraps, so the reason still shows
 	long := root + "/" + strings.Repeat("deep/", 30) + "plex"
 	m.prompt.err = long + " already exists"
-	if v := promptText(m); !strings.Contains(v, "already exists") || !strings.Contains(v, "deep/plex") {
+	// the path can break anywhere, depending on how long the temp folder is
+	if v := promptText(m); !strings.Contains(v, "already exists") || !strings.Contains(strings.ReplaceAll(v, " ", ""), "deep/plex") {
 		t.Errorf("a long error should wrap, not be cut:\n%s", ansi.Strip(m.View()))
 	}
 

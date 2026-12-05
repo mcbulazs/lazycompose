@@ -397,6 +397,10 @@ type ServiceImage struct {
 	Ref          string   // the image as written in the compose file
 	ImageID      string   // the local image the container runs
 	Digests      []string // registry digests of that image, like "sha256:..."
+	// TagDigests are the registry digests of the image Ref points to
+	// locally now, which differs from the container's after a pull. Only
+	// filled in by the update check for images with an update.
+	TagDigests []string
 }
 
 // ServiceImages lists the image of every compose-managed container on h,
@@ -432,6 +436,19 @@ func ServiceImages(ctx context.Context, h *remote.Host) ([]ServiceImage, error) 
 		images[i].Digests = byID[images[i].ImageID]
 	}
 	return images, nil
+}
+
+// TagDigests returns the registry digests of the local image ref points to,
+// or nil when there is none.
+func TagDigests(ctx context.Context, h *remote.Host, ref string) []string {
+	out, err := dockerOutput(ctx, h, "image", "inspect", "--format", `{{.Id}}{{"\t"}}{{json .RepoDigests}}`, "--", ref)
+	if err != nil {
+		return nil
+	}
+	for _, d := range ParseRepoDigests(out) {
+		return d
+	}
+	return nil
 }
 
 // ParseContainerImages parses lines of image id, image ref, working dir and

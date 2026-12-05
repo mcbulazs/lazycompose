@@ -14,11 +14,35 @@ import (
 )
 
 // Services whose image tag points to a newer image in the registry than the
-// one their container runs get a marker. The registry is asked at most once
-// per UpdateEvery for each image; after an action only the local side is
-// checked again, so a pull and up clears the marker straight away.
+// one their container runs get a marker: ↑ while the newer image still has
+// to be pulled, ↻ once it is pulled and the container only has to be
+// recreated. The registry is asked at most once per UpdateEvery for each
+// image; after an action only the local side is checked again, so a pull
+// or an up changes the marker straight away.
 
-const updateMark = "↑"
+const (
+	updateMark   = "↑"
+	recreateMark = "↻"
+)
+
+// updateKind is what a service needs to run the registry's image.
+type updateKind int
+
+const (
+	noUpdate     updateKind = iota
+	needRecreate            // pulled, the container still runs the old image
+	needPull
+)
+
+func (k updateKind) mark() string {
+	switch k {
+	case needPull:
+		return updateMark
+	case needRecreate:
+		return recreateMark
+	}
+	return ""
+}
 
 // firstCheckAfter lets the app start before the first check.
 const firstCheckAfter = 5 * time.Second
@@ -32,8 +56,8 @@ type remoteDigest struct {
 }
 
 type updateState struct {
-	remote   map[string]remoteDigest    // by image ref
-	avail    map[string]map[string]bool // env dir -> services with an update
+	remote   map[string]remoteDigest          // by image ref
+	avail    map[string]map[string]updateKind // env dir -> services with an update
 	checking bool
 	again    bool // a check was asked for while one was running
 }
@@ -46,7 +70,15 @@ type updatesCheckedMsg struct {
 	err    error
 }
 
-func (m Model) hasUpdate(dir string) bool { return len(m.upd.avail[dir]) > 0 }
+// envUpdate is the most an environment's services need: a pull before a
+// recreate.
+func (m Model) envUpdate(dir string) updateKind {
+	k := noUpdate
+	for _, s := range m.upd.avail[dir] {
+		k = max(k, s)
+	}
+	return k
+}
 
 func (m Model) firstUpdateCheck() tea.Cmd {
 	if m.opts.UpdateEvery <= 0 {
@@ -105,19 +137,30 @@ func (m Model) handleUpdates(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// findUpdates lists services whose image is not the one the registry has.
-// Images without registry digests were built locally and are skipped.
-func findUpdates(images []compose.ServiceImage, remote map[string]remoteDigest) map[string]map[string]bool {
-	out := map[string]map[string]bool{}
+// outdated reports whether img's container does not run the image the
+// registry has. Images without registry digests were built locally and are
+// skipped.
+func outdated(img compose.ServiceImage, remote map[string]remoteDigest) bool {
+	r := remote[img.Ref]
+	return r.digest != "" && len(img.Digests) > 0 && !slices.Contains(img.Digests, r.digest)
+}
+
+// findUpdates lists services whose image is not the one the registry has,
+// and whether that image is pulled already.
+func findUpdates(images []compose.ServiceImage, remote map[string]remoteDigest) map[string]map[string]updateKind {
+	out := map[string]map[string]updateKind{}
 	for _, img := range images {
-		r := remote[img.Ref]
-		if r.digest == "" || len(img.Digests) == 0 || slices.Contains(img.Digests, r.digest) {
+		if !outdated(img, remote) {
 			continue
 		}
 		if out[img.Dir] == nil {
-			out[img.Dir] = map[string]bool{}
+			out[img.Dir] = map[string]updateKind{}
 		}
-		out[img.Dir][img.Service] = true
+		k := needPull
+		if slices.Contains(img.TagDigests, remote[img.Ref].digest) {
+			k = needRecreate
+		}
+		out[img.Dir][img.Service] = k
 	}
 	return out
 }
@@ -128,12 +171,15 @@ type digester interface {
 
 // checkUpdates reads the images on the hosts and asks the registry about
 // the refs that are not in cache or are older than every. A host that
-// cannot be read is left out; it fails only when none can.
+// cannot be read is left out; it fails only when none can. For the images
+// with an update it reads what their tag points to on the host, to tell a
+// pulled update from one still to pull.
 func checkUpdates(reg digester, hosts []*remote.Host, cache map[string]remoteDigest, every time.Duration) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var images []compose.ServiceImage
+		var from []*remote.Host // the host of each image
 		var firstErr error
 		read := 0
 		for _, h := range hosts {
@@ -144,11 +190,48 @@ func checkUpdates(reg digester, hosts []*remote.Host, cache map[string]remoteDig
 			}
 			read++
 			images = append(images, imgs...)
+			for range imgs {
+				from = append(from, h)
+			}
 		}
 		if read == 0 && firstErr != nil {
 			return updatesCheckedMsg{err: firstErr}
 		}
-		return updatesCheckedMsg{images: images, remote: askRegistries(ctx, reg, images, cache, every)}
+		asked := askRegistries(ctx, reg, images, cache, every)
+		known := make(map[string]remoteDigest, len(cache)+len(asked))
+		for k, v := range cache {
+			known[k] = v
+		}
+		for k, v := range asked {
+			known[k] = v
+		}
+		readTags(images, from, known, func(h *remote.Host, ref string) []string {
+			return compose.TagDigests(ctx, h, ref)
+		})
+		return updatesCheckedMsg{images: images, remote: asked}
+	}
+}
+
+type tagKey struct {
+	h   *remote.Host
+	ref string
+}
+
+// readTags fills in TagDigests for the outdated images, reading each ref
+// once per host.
+func readTags(images []compose.ServiceImage, from []*remote.Host, known map[string]remoteDigest, read func(*remote.Host, string) []string) {
+	done := map[tagKey][]string{}
+	for i := range images {
+		if !outdated(images[i], known) {
+			continue
+		}
+		k := tagKey{from[i], images[i].Ref}
+		d, ok := done[k]
+		if !ok {
+			d = read(k.h, k.ref)
+			done[k] = d
+		}
+		images[i].TagDigests = d
 	}
 }
 

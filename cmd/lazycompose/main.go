@@ -144,9 +144,10 @@ after_edit: ask
 quick_access: true
 
 # How often to ask the image registries whether a newer image exists for a
-# service, like 6h or 30m. Services with an update get a ↑ marker. Only the
-# image digest is fetched, which does not count against Docker Hub's pull
-# limit. Private registries are skipped. Set it to 0 to turn it off.
+# service, like 6h or 30m. Services with an update get a ↑ marker, which
+# turns into ↻ once the image is pulled and only a recreate is left. Only
+# the image digest is fetched, which does not count against Docker Hub's
+# pull limit. Private registries are skipped. Set it to 0 to turn it off.
 update_check: 6h
 
 # Once a day, look on GitHub for a newer lazycompose release and mention it

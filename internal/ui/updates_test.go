@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mcbulazs/lazycompose/internal/compose"
 	"github.com/mcbulazs/lazycompose/internal/registry"
+	"github.com/mcbulazs/lazycompose/internal/remote"
 )
 
 type fakeRegistry struct {
@@ -53,7 +54,7 @@ func TestAskRegistries(t *testing.T) {
 	}
 
 	updates := findUpdates(testImages(), got)
-	if !updates["/srv/plex"]["plex"] || len(updates) != 1 {
+	if updates["/srv/plex"]["plex"] != needPull || len(updates) != 1 {
 		t.Errorf("updates = %v, want only plex", updates)
 	}
 
@@ -76,7 +77,7 @@ func TestUpdateMarkers(t *testing.T) {
 	remote := map[string]remoteDigest{"plexinc/pms-docker": {digest: "sha256:newer", at: time.Now()}}
 	m = send(m, updatesCheckedMsg{images: testImages(), remote: remote})
 
-	if !m.hasUpdate("/srv/plex") || m.hasUpdate("/srv/web/blog") {
+	if m.envUpdate("/srv/plex") != needPull || m.envUpdate("/srv/web/blog") != noUpdate {
 		t.Fatal("only plex should have an update")
 	}
 	v := ansi.Strip(m.View())
@@ -93,12 +94,50 @@ func TestUpdateMarkers(t *testing.T) {
 		t.Errorf("plex row should have the marker: %q", plexLine)
 	}
 
-	// after a pull and up the container runs the new image
+	// after a pull the tag points to the new image, the container does not
 	images := testImages()
+	images[0].TagDigests = []string{"sha256:newer"}
+	m = send(m, updatesCheckedMsg{images: images})
+	if m.envUpdate("/srv/plex") != needRecreate {
+		t.Fatal("a pulled update should only need a recreate")
+	}
+	v = ansi.Strip(m.View())
+	if !strings.Contains(v, "↻ 1 to recreate") || strings.Contains(v, "with updates") {
+		t.Errorf("header should count the recreate, not an update:\n%s", v)
+	}
+
+	// after an up the container runs the new image
 	images[0].Digests = []string{"sha256:newer"}
 	m = send(m, updatesCheckedMsg{images: images})
-	if m.hasUpdate("/srv/plex") {
+	if m.envUpdate("/srv/plex") != noUpdate {
 		t.Error("marker should go once the new image runs")
+	}
+}
+
+func TestReadTags(t *testing.T) {
+	images := testImages()
+	images = append(images, compose.ServiceImage{Dir: "/srv/plex2", Service: "plex", Ref: "plexinc/pms-docker", Digests: []string{"sha256:old"}})
+	from := make([]*remote.Host, len(images))
+	remoteHost := &remote.Host{}
+	from[len(from)-1] = remoteHost
+	known := map[string]remoteDigest{
+		"plexinc/pms-docker": {digest: "sha256:newer"},
+		"nginx:alpine":       {digest: "sha256:new"},
+	}
+	var read []tagKey
+	readTags(images, from, known, func(h *remote.Host, ref string) []string {
+		read = append(read, tagKey{h, ref})
+		if h == nil {
+			return []string{"sha256:newer"}
+		}
+		return nil
+	})
+	if len(read) != 2 || read[0].ref != "plexinc/pms-docker" || read[1].h != remoteHost {
+		t.Errorf("read %v, want plex once on each host and nothing else", read)
+	}
+	updates := findUpdates(images, known)
+	if updates["/srv/plex"]["plex"] != needRecreate || updates["/srv/plex2"]["plex"] != needPull {
+		t.Errorf("updates = %v", updates)
 	}
 }
 

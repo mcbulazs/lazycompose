@@ -1440,8 +1440,8 @@ func (m *Model) refreshTable() {
 			if len(cs) > 1 {
 				label = fmt.Sprintf("%s #%d", n, i+1)
 			}
-			if m.upd.avail[m.current][n] {
-				label += " " + updateMark
+			if mark := m.upd.avail[m.current][n].mark(); mark != "" {
+				label += " " + mark
 			}
 			health := c.Health
 			if health == "" {
@@ -1547,7 +1547,7 @@ func (m Model) View() string {
 	if m.scanning && len(m.list.items) == 0 {
 		listBody += dimStyle.Render("scanning…")
 	} else {
-		listBody += m.list.view(lw-4, listH, m.focus == focusEnvs, listView{counts: m.counts, hasUpdate: m.hasUpdate, offline: m.hostOffline})
+		listBody += m.list.view(lw-4, listH, m.focus == focusEnvs, listView{counts: m.counts, update: m.envUpdate, offline: m.hostOffline})
 	}
 	left := pane(zoomNote(envTitle), listBody, lw, body, m.focus == focusEnvs)
 
@@ -1597,13 +1597,16 @@ func (m Model) View() string {
 }
 
 func (m Model) headerView() string {
-	var up, partial, down, problems, updates int
+	var up, partial, down, problems, updates, recreates int
 	for _, it := range m.list.items {
 		if it.quick {
 			continue
 		}
-		if m.hasUpdate(it.env.Dir) {
+		switch m.envUpdate(it.env.Dir) {
+		case needPull:
 			updates++
+		case needRecreate:
+			recreates++
 		}
 		running, total, p := m.counts(it.env)
 		if p > 0 {
@@ -1625,7 +1628,10 @@ func (m Model) headerView() string {
 		right += "  " + redStyle.Render(fmt.Sprintf("✗ %d with problems", problems))
 	}
 	if updates > 0 {
-		right += "  " + accentStyle.Render(fmt.Sprintf("↑ %d with updates", updates))
+		right += "  " + accentStyle.Render(fmt.Sprintf("%s %d with updates", updateMark, updates))
+	}
+	if recreates > 0 {
+		right += "  " + accentStyle.Render(fmt.Sprintf("%s %d to recreate", recreateMark, recreates))
 	}
 	left := accentStyle.Render("lazycompose") + "  "
 	if m.newVersion != "" {

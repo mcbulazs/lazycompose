@@ -655,8 +655,8 @@ func dot(s envStatus, problems int) string {
 
 // listView is what the list needs from the model to draw itself.
 type listView struct {
-	counts    countFunc
-	hasUpdate func(dir string) bool
+	counts countFunc
+	update func(dir string) updateKind
 	// offline reports whether a remote root's host is not connected yet
 	offline func(h *remote.Host) bool
 }
@@ -719,15 +719,15 @@ func (l envList) headingView(r listRow, w int, cursor, focused bool, lv listView
 	case r.kind == rowRoot && l.roots[r.root].host != nil && lv.offline(l.roots[r.root].host):
 		right = "enter connects"
 	case !open:
-		running, total, problems, update := 0, 0, 0, false
+		running, total, problems, update := 0, 0, 0, noUpdate
 		for _, e := range l.rowEnvs(r) {
 			rn, t, p := lv.counts(e)
 			running, total, problems = running+rn, total+t, problems+p
-			update = update || lv.hasUpdate(e.Dir)
+			update = max(update, lv.update(e.Dir))
 		}
 		right = fmt.Sprintf("%d/%d", running, total)
-		if update {
-			right = updateMark + " " + right
+		if mark := update.mark(); mark != "" {
+			right = mark + " " + right
 		}
 		switch {
 		case problems > 0:
@@ -765,13 +765,14 @@ func (l envList) envView(r listRow, w int, cursor, focused bool, lv listView) st
 		countStyle = redStyle
 	}
 	right := count
-	if lv.hasUpdate(it.env.Dir) {
-		right = updateMark + " " + count
+	mark := lv.update(it.env.Dir).mark()
+	if mark != "" {
+		right = mark + " " + count
 	}
 	out := line(indent, dot(statusOf(running, total), problems)+" ", label, right, countStyle, w, cursor, focused, textStyle)
-	if !cursor && strings.HasPrefix(right, updateMark) {
+	if !cursor && mark != "" {
 		// the update mark keeps its own colour
-		out = strings.Replace(out, countStyle.Render(right), accentStyle.Render(updateMark)+" "+countStyle.Render(count), 1)
+		out = strings.Replace(out, countStyle.Render(right), accentStyle.Render(mark)+" "+countStyle.Render(count), 1)
 	}
 	return out
 }
